@@ -36,7 +36,9 @@ import {
   TrashIcon,
   ChevronDownIcon,
   TrophyIcon,
+  SparklesIcon,
 } from '@heroicons/react/24/outline';
+import { generateReportCardComment } from '@/lib/report-card-comments';
 import Link from 'next/link';
 import {
   LineChart,
@@ -415,11 +417,21 @@ export default function ReportCardsPage() {
   useEffect(() => {
     if (selectedStudentId && currentClass) {
       reloadLiveStudentData(selectedStudentId);
-      setPastReportCards(getReportCardsByStudent(selectedStudentId));
-      setViewingPastCard(null);
-      setTeacherComments('');
+      const cards = getReportCardsByStudent(selectedStudentId);
+      setPastReportCards(cards);
       setSaveMessage('');
-      setPeriodName(formatTodayPeriodName());
+      // If a report card was already saved today (e.g. by "Generate for whole class"), open it
+      // so edits update that card instead of creating a duplicate.
+      const todays = cards.find(c => c.periodName === formatTodayPeriodName());
+      if (todays) {
+        setViewingPastCard(todays);
+        setTeacherComments(todays.teacherComments ?? '');
+        setPeriodName(todays.periodName);
+      } else {
+        setViewingPastCard(null);
+        setTeacherComments('');
+        setPeriodName(formatTodayPeriodName());
+      }
     }
   }, [selectedStudentId, currentClass, reloadLiveStudentData]);
 
@@ -516,6 +528,89 @@ export default function ReportCardsPage() {
     setTimeout(() => setSaveMessage(''), 3000);
   };
 
+  const handleGenerateComment = () => {
+    if (!selectedStudent) return;
+    if (teacherComments.trim() && !confirm('Replace the current comments with a generated comment?')) return;
+    const comment = generateReportCardComment(selectedStudent);
+    setTeacherComments(comment);
+    if (!comment) {
+      setSaveMessage('Not enough data to generate a comment for this student.');
+      setTimeout(() => setSaveMessage(''), 4000);
+    }
+  };
+
+  const handleGenerateForClass = () => {
+    if (!currentClass) return;
+    const today = formatTodayPeriodName();
+    const studentList = getStudentsByClass(classId);
+    const ranked = getStudentsWithRanks(studentList, currentClass);
+    if (ranked.length === 0) return;
+    if (
+      !confirm(
+        `Generate comments for all ${ranked.length} students in ${currentClass.name}?\n\n` +
+          `This saves a report card named "${today}" for each student. ` +
+          `Students who already have comments on today's report card are skipped, so nothing you wrote is overwritten.\n\n` +
+          `You can still open each student to edit the comment before printing.`,
+      )
+    ) {
+      return;
+    }
+
+    const totalStudents = ranked.filter(s => s.isComplete).length;
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+    let noData = 0;
+
+    for (const student of ranked) {
+      const existing = getReportCardsByStudent(student.id).find(c => c.periodName === today);
+      if (existing?.teacherComments?.trim()) {
+        skipped++;
+        continue;
+      }
+      const comment = generateReportCardComment(student);
+      if (!comment) {
+        noData++;
+        continue;
+      }
+      if (existing) {
+        updateReportCard(existing.id, { teacherComments: comment });
+        updated++;
+      } else {
+        createReportCard({
+          studentId: student.id,
+          periodName: today,
+          casasReadingAvg: student.casasReadingAvg,
+          casasReadingProgress: student.casasReadingProgress,
+          casasListeningAvg: student.casasListeningAvg,
+          casasListeningProgress: student.casasListeningProgress,
+          testAverage: student.testAverage,
+          attendanceAverage: student.attendanceAverage,
+          rank: student.rank,
+          totalStudents,
+          teacherComments: comment,
+        });
+        created++;
+      }
+    }
+
+    if (selectedStudentId) {
+      const cards = getReportCardsByStudent(selectedStudentId);
+      setPastReportCards(cards);
+      const todays = cards.find(c => c.periodName === today);
+      if (todays) {
+        setViewingPastCard(todays);
+        setTeacherComments(todays.teacherComments ?? '');
+        setPeriodName(todays.periodName);
+      }
+    }
+
+    const parts = [`Saved comments for ${created + updated} student${created + updated === 1 ? '' : 's'}.`];
+    if (skipped) parts.push(`${skipped} skipped (already had comments today).`);
+    if (noData) parts.push(`${noData} skipped (not enough scores or attendance data).`);
+    alert(parts.join('\n'));
+  };
+
   const handleDeleteReportCard = (cardId: string) => {
     if (!confirm('Delete this report card? This cannot be undone.')) return;
     deleteReportCard(cardId);
@@ -608,6 +703,14 @@ export default function ReportCardsPage() {
           </div>
           <p className="text-gray-600">{currentClass.name}</p>
         </div>
+        <button
+          onClick={handleGenerateForClass}
+          className="btn btn-secondary"
+          title="Write and save a comment on today's report card for every student in this class"
+        >
+          <SparklesIcon className="w-5 h-5" />
+          Generate for whole class
+        </button>
       </div>
 
       {/* Student Selection - Hidden when printing */}
@@ -952,14 +1055,29 @@ export default function ReportCardsPage() {
 
           {/* Teacher Comments */}
           <div className="border-t pt-3 print:pt-1.5">
-            <h4 className="font-semibold text-[var(--cace-navy)] mb-1.5 print:mb-0.5">Teacher Comments</h4>
+            <div className="flex items-center justify-between mb-1.5 print:mb-0.5">
+              <h4 className="font-semibold text-[var(--cace-navy)]">Teacher Comments</h4>
+              <button
+                type="button"
+                onClick={handleGenerateComment}
+                className="text-sm text-[var(--cace-teal)] hover:underline flex items-center gap-1 print:hidden"
+                title="Write a comment from this student's strengths, weakness, and attendance"
+              >
+                <SparklesIcon className="w-4 h-4" />
+                Generate comment
+              </button>
+            </div>
             <textarea
               value={teacherComments}
               onChange={(e) => setTeacherComments(e.target.value)}
-              className="input text-sm print:border print:border-gray-300 print:rounded print:p-1 print:resize-none w-full print:min-h-[2rem] print:max-h-16 print:text-xs print:leading-snug"
-              rows={3}
+              className="input text-sm w-full print:hidden"
+              rows={4}
               placeholder="Comments on student progress, speaking/writing skills, areas for improvement..."
             />
+            {/* Print: plain text that grows to fit, so long comments are never cut off */}
+            <div className="hidden print:block border border-gray-300 rounded p-1 min-h-[2rem] text-xs leading-snug whitespace-pre-wrap">
+              {teacherComments}
+            </div>
           </div>
 
 
